@@ -46,7 +46,7 @@ export default async function({login, q, imports, rest, graphql, data, account, 
           console.debug(`metrics/compute/${login}/plugins > notable > retrieving user issues after ${cursor}`)
           const {user: {issues: {edges}}} = await graphql(queries.notable.issues({login, type: "issues", after: cursor ? `after: "${cursor}"` : ""}))
           cursor = edges?.[edges?.length - 1]?.cursor
-          edges.map(({node: {repository: {nameWithOwner: repository}}}) => issues[repository] = (issues[repositories] ?? 0) + 1)
+          edges.map(({node: {repository: {nameWithOwner: repository}}}) => issues[repository] = (issues[repository] ?? 0) + 1)
           pushed = edges.length
         }
         while ((pushed) && (cursor))
@@ -61,7 +61,7 @@ export default async function({login, q, imports, rest, graphql, data, account, 
           console.debug(`metrics/compute/${login}/plugins > notable > retrieving user pull requests after ${cursor}`)
           const {user: {pullRequests: {edges}}} = await graphql(queries.notable.issues({login, type: "pullRequests", after: cursor ? `after: "${cursor}"` : ""}))
           cursor = edges?.[edges?.length - 1]?.cursor
-          edges.map(({node: {repository: {nameWithOwner: repository}}}) => pulls[repository] = (pulls[repositories] ?? 0) + 1)
+          edges.map(({node: {repository: {nameWithOwner: repository}}}) => pulls[repository] = (pulls[repository] ?? 0) + 1)
           pushed = edges.length
         }
         while ((pushed) && (cursor))
@@ -82,13 +82,23 @@ export default async function({login, q, imports, rest, graphql, data, account, 
           const maintainers = collaborators.filter(({role_name: role}) => ["admin", "maintain", "write"].includes(role)).map(({login}) => login)
 
           //Count total commits of user
-          const {data: contributions = []} = await rest.repos.getContributorsStats({owner, repo})
-          const commits = contributions?.filter(({author}) => author.login.toLocaleLowerCase() === login.toLocaleLowerCase()).reduce((a, {total: b}) => a + b, 0) ?? NaN
+          //GitHub computes these stats in the background and answers 202 with an empty body until they are ready
+          let contributions = null
+          for (let attempt = 0; attempt < 4; attempt++) {
+            const {status, data} = await rest.repos.getContributorsStats({owner, repo})
+            if ((status === 200) && (Array.isArray(data))) {
+              contributions = data
+              break
+            }
+            console.debug(`metrics/compute/${login}/plugins > notable > indepth > contributor stats for ${owner}/${repo} not ready (status ${status}), attempt ${attempt + 1}`)
+            await new Promise(solve => setTimeout(solve, 5000))
+          }
+          const commits = (contributions ?? []).filter(({author}) => author?.login?.toLocaleLowerCase() === login.toLocaleLowerCase()).reduce((a, {total: b}) => a + b, 0)
 
           //Save user data
           contribution.user = {
             commits,
-            percentage: commits / contribution.history,
+            percentage: contribution.history ? commits / contribution.history : 0,
             maintainer: maintainers.includes(login),
             issues: issues[handle] ?? 0,
             pulls: pulls[handle] ?? 0,
